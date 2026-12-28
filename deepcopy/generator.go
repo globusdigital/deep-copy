@@ -246,50 +246,43 @@ func (g Generator) walkType(source, sink, x string, m types.Type, w io.Writer, s
 			}
 			g.walkType(source+"."+fname, sink+"."+fname, x, field.Type(), w, skips, generating, depth)
 		}
-	case *types.Slice:
-		kind := g.getElemType(v.Elem(), x)
+	case *types.Array, *types.Slice:
+		elem := v.(interface{ Elem() types.Type }).Elem()
+		_, isSlice := v.(*types.Slice)
 
 		idx := "i"
 		if depth > 1 {
 			idx += strconv.Itoa(depth)
 		}
 
-		// sel is only used for skips
+		// Arrays are copied by value. Only slices need new backing storage.
+		if isSlice {
+			kind := g.getElemType(elem, x)
+			fmt.Fprintf(w, `if %s != nil {
+	%s = make([]%s, len(%s))
+	copy(%s, %s)
+`, source, sink, kind, source, sink, source)
+		}
+
 		sel := "[i]"
-		sel = sel[strings.Index(sel, ".")+1:]
 		if !initial {
 			sel = sink + sel
 		}
 
-		var skipSlice bool
-		if skips.Contains(sel) {
-			skipSlice = true
-		}
-
-		fmt.Fprintf(w, `if %s != nil {
-	%s = make([]%s, len(%s))
-`, source, sink, kind, source)
-
-		fmt.Fprintf(w, `copy(%s, %s)
-`, sink, source)
-
 		var b bytes.Buffer
-
-		if !skipSlice {
+		if !skips.Contains(sel) {
 			baseSel := "[" + idx + "]"
-			g.walkType(source+baseSel, sink+baseSel, x, v.Elem(), &b, skips, generating, depth)
+			g.walkType(source+baseSel, sink+baseSel, x, elem, &b, skips, generating, depth)
 		}
 
 		if b.Len() > 0 {
-			fmt.Fprintf(w, `    for %s := range %s {
-`, idx, source)
-
+			fmt.Fprintf(w, "for %s := range %s {\n", idx, source)
 			b.WriteTo(w)
-
 			fmt.Fprintf(w, "}\n")
 		}
-
-		fmt.Fprintf(w, "}\n")
+		if isSlice {
+			fmt.Fprintf(w, "}\n")
+		}
 	case *types.Pointer:
 		fmt.Fprintf(w, "if %s != nil {\n", source)
 
@@ -349,7 +342,11 @@ func (g Generator) walkType(source, sink, x string, m types.Type, w io.Writer, s
 
 			if b.Len() > 0 {
 				ksink = copyKSink
-				fmt.Fprintf(w, "var %s %s\n", ksink, kkind)
+				if _, isArray := v.Key().Underlying().(*types.Array); isArray {
+					fmt.Fprintf(w, "%s := %s\n", ksink, key)
+				} else {
+					fmt.Fprintf(w, "var %s %s\n", ksink, kkind)
+				}
 				b.WriteTo(w)
 			}
 		}
@@ -362,7 +359,11 @@ func (g Generator) walkType(source, sink, x string, m types.Type, w io.Writer, s
 
 			if b.Len() > 0 {
 				vsink = copyVSink
-				fmt.Fprintf(w, "var %s %s\n", vsink, vkind)
+				if _, isArray := v.Elem().Underlying().(*types.Array); isArray {
+					fmt.Fprintf(w, "%s := %s\n", vsink, val)
+				} else {
+					fmt.Fprintf(w, "var %s %s\n", vsink, vkind)
+				}
 				b.WriteTo(w)
 			}
 		}
